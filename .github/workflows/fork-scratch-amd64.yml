@@ -1,0 +1,29 @@
+name: Fork FFmpeg 8.0 scratch amd64
+
+on:
+  push:
+    branches: [ci-alpine325-scratch-amd64]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'dasmfm/ffmpeg'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build image
+        run: docker build --platform linux/amd64 -t smoke-test:latest docker-images/8.0/scratch325
+      - name: Smoke test
+        shell: bash
+        run: |
+          docker run --rm smoke-test:latest -version
+          codecs=$(docker run --rm smoke-test:latest -codecs)
+          for codec in libx264 libx265 libvpx libopus libaom-av1 libsvtav1; do
+            grep -qw "$codec" <<< "$codecs"
+          done
+          docker run --rm --network none smoke-test:latest \
+            -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=1" \
+            -af "rubberband=pitch=2:tempo=1.2" -c:a libopus -f ogg -y /dev/null
