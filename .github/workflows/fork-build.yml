@@ -1,0 +1,65 @@
+name: Fork build and smoke test
+
+on:
+  push:
+    branches: [ci-generate-images-on-demand]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    if: github.repository == 'dasmfm/ffmpeg' && github.ref == 'refs/heads/ci-generate-images-on-demand'
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.generate.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: generate
+        run: |
+          set -euo pipefail
+          matrix=$(python3 generate_images.py --matrix github)
+          build=$(jq -ce '.build | select(type == "array" and length > 0)' <<< "$matrix")
+          printf 'build=%s\n' "$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: matrix
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.build) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Generate build context and build image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ matrix.version }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          python3 generate_images.py --version "$VERSION" --variant "$VARIANT"
+          docker build --platform "$PLATFORM" -t smoke-test:latest "docker-images/$VERSION/$VARIANT"
+      - name: Smoke test
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          docker run --rm smoke-test:latest -version
+          codecs=$(docker run --rm smoke-test:latest -codecs)
+          for codec in libx264 libx265 libvpx libopus; do
+            grep -qw "$codec" <<< "$codecs"
+          done
+          if [[ "$VARIANT" == qsv* ]]; then
+            build_conf=$(docker run --rm smoke-test:latest -buildconf)
+            grep -q -- '--enable-libvpl' <<< "$build_conf"
+            grep -qw h264_qsv <<< "$codecs"
+          fi
+          docker run --rm --network none smoke-test:latest \
+            -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=1" \
+            -af "rubberband=pitch=2:tempo=1.2" -c:a libopus -f ogg -y /dev/null
